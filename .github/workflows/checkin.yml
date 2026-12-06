@@ -14,11 +14,14 @@ on:
         options:
           - manual
           - external
-      diagnose_only:
-        description: 只检查 Cookie 是否可读取账号状态，不签到、不兑换、不推送
+      mode:
+        description: 'status=只读监控（默认，不签到）；checkin=尝试真实签到（Turnstile 期间会失败）'
         required: false
-        default: false
-        type: boolean
+        default: status
+        type: choice
+        options:
+          - status
+          - checkin
 
 concurrency:
   group: glados-checkin
@@ -49,7 +52,11 @@ jobs:
       - name: Run Tests
         run: python -m unittest discover -s tests -v
 
-      - name: Run Checkin
+      # 2026-11-13 起签到接口加入 Cloudflare Turnstile，Actions 取不到浏览器
+      # 生成的 token，签到必然失败。默认降级为只读监控：查询积分/剩余天数，
+      # 不提交签到请求，仅在 Cookie 失效等异常时推送，避免每天一次失败告警。
+      # Turnstile 撤下后：手动 dispatch 选 mode=checkin 即可恢复完整签到。
+      - name: Run Monitor / Checkin
         run: python checkin.py
         timeout-minutes: 8
         env:
@@ -57,7 +64,7 @@ jobs:
           # Must match the browser that created the current gld:sess.
           # Prefer the repository Variable; accept a same-named Secret for compatibility.
           GLADOS_USER_AGENT: ${{ vars.GLADOS_USER_AGENT || secrets.GLADOS_USER_AGENT }}
-          CHECKIN_DIAGNOSTIC_ONLY: ${{ inputs.diagnose_only && 'true' || 'false' }}
+          CHECKIN_MONITOR_ONLY: ${{ (github.event_name == 'workflow_dispatch' && inputs.mode == 'checkin') && 'false' || 'true' }}
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           SERVERCHAN_SENDKEY: ${{ secrets.SERVERCHAN_SENDKEY }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

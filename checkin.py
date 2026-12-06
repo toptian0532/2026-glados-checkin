@@ -863,11 +863,88 @@ def diagnose_accounts(cookies):
     return 0 if success_cnt == len(cookies) else 1
 
 
+def notify_status_alert(rows, alerts, beijing):
+    """Send one alert when the read-only monitor cannot read an account."""
+    title = f'GLaDOS 状态异常 {len(alerts)}/{len(rows)}'
+    body = '<br>'.join(html.escape(item) for item in alerts)
+    content = (
+        f'<p><b>只读监控发现异常（未尝试签到）</b></p><p>{body}</p>'
+        '<p>Cookie 失效时请在官网重新登录并更新 GLADOS_COOKIE secret。</p>'
+        f'<br><small>时间（北京时间 UTC+8）: {beijing}</small>'
+    )
+    ptoken = os.environ.get('PUSHPLUS_TOKEN')
+    serverchan_sendkey = os.environ.get('SERVERCHAN_SENDKEY', '').strip()
+    tg_token = os.environ.get('TELEGRAM_BOT_TOKEN')
+    tg_chat_id = os.environ.get('TELEGRAM_CHAT_ID')
+    if ptoken:
+        pushplus(ptoken, title, content)
+    if serverchan_sendkey:
+        serverchan_push(serverchan_sendkey, title, content)
+    if tg_token and tg_chat_id:
+        telegram_push(tg_token, tg_chat_id, title, content)
+
+
+def monitor_accounts(cookies):
+    """Read-only status monitor: reads points/left days, never attempts check-in.
+
+    Exits 0 so a blocked check-in does not produce a failing run every day; the
+    only notification is an alert about accounts whose status cannot be read.
+    """
+    log('🔎 只读监控：仅查询账号状态，不签到、不兑换')
+    if not log_user_agent_configuration():
+        return 1
+
+    beijing = beijing_now().strftime('%Y-%m-%d %H:%M')
+    rows = []
+    alerts = []
+    ok_cnt = 0
+
+    for i, cookie in enumerate(cookies, 1):
+        g = GLaDOS(cookie)
+        if not g.get_status():
+            log(f'❌ 账号 {i}: 状态查询失败（会话可能已失效，请重新获取 Cookie）')
+            rows.append((f'账号 {i}', '查询失败', '—', '—'))
+            alerts.append(f'账号 {i}: 状态查询失败，会话可能已失效')
+            continue
+        if not g.get_points():
+            log(f'⚠️ 账号 {i}: 积分/流水查询失败')
+        today_gain = g.today_positive_change or '今日未见入账'
+        log(
+            f'✅ 账号 {i} | 积分: {g.points} | 剩余天数: {g.left_days} | '
+            f'今日入账: {today_gain}'
+        )
+        rows.append((f'账号 {i}', str(g.points), f'{g.left_days} 天', today_gain))
+        ok_cnt += 1
+
+    summary_path = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary_path:
+        try:
+            with open(summary_path, 'a', encoding='utf-8') as fh:
+                fh.write('## GLaDOS 只读状态监控\n\n')
+                fh.write(f'时间（北京时间 UTC+8）: {beijing}\n\n')
+                fh.write('| 账号 | 积分 | 剩余天数 | 今日入账 |\n|---|---|---|---|\n')
+                for label, pts, days, gain in rows:
+                    fh.write(f'| {label} | {pts} | {days} | {gain} |\n')
+                fh.write('\n> 只读模式：未提交签到请求。签到请在 GLaDOS 官网手动完成。\n')
+        except OSError:
+            pass
+
+    if ok_cnt == len(cookies):
+        log('✅ 全部账号状态可读，只读模式按约定不推送')
+        return 0
+
+    notify_status_alert(rows, alerts, beijing)
+    return 0
+
+
 def main():
     log("🚀 2026 GLaDOS Checkin Starting...")
     cookies = get_cookies()
     if not cookies:
         return 1
+
+    if os.environ.get('CHECKIN_MONITOR_ONLY', '').strip().lower() in ('1', 'true', 'yes'):
+        return monitor_accounts(cookies)
 
     if os.environ.get('CHECKIN_DIAGNOSTIC_ONLY', '').strip().lower() in ('1', 'true', 'yes'):
         return diagnose_accounts(cookies)
